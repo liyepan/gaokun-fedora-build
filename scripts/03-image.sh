@@ -8,8 +8,8 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 DISTRO="${1:-}"
 DESKTOP="${2:-}"
 
-if [[ ( "$DISTRO" != "ubuntu" && "$DISTRO" != "debian" && "$DISTRO" != "fedora" && "$DISTRO" != "arch" ) || ( "$DESKTOP" != "gnome" && "$DESKTOP" != "kde" && "$DESKTOP" != "minimal" ) ]]; then
-  echo "Supported targets: ubuntu|debian|fedora|arch with gnome|kde|minimal (got: '$DISTRO' '$DESKTOP')." >&2
+if [[ "$DISTRO" != "fedora" || ( "$DESKTOP" != "gnome" && "$DESKTOP" != "kde" && "$DESKTOP" != "minimal" ) ]]; then
+  echo "Supported targets: fedora with gnome|kde|minimal (got: '$DISTRO' '$DESKTOP')." >&2
   exit 2
 fi
 
@@ -67,12 +67,7 @@ KERNEL_CMDLINE_DEFAULT="$(sed -n 's/^KERNEL_CMDLINE_DEFAULT="\([^"]*\)"$/\1/p' "
 
 mkdir -p "$ARTIFACTS_DIR"
 
-case "$DISTRO" in
-  ubuntu) DISTRO_VERSION="$UBUNTU_VERSION" ;;
-  debian) DISTRO_VERSION="$DEBIAN_VERSION" ;;
-  fedora) DISTRO_VERSION="$FEDORA_VERSION" ;;
-  arch)   DISTRO_VERSION="$ARCH_VERSION" ;;
-esac
+DISTRO_VERSION="$FEDORA_VERSION"
 
 IMAGE_NAME="${DISTRO}-${DISTRO_VERSION}-${DESKTOP}-gaokun3-${KREL}"
 IMAGE_RAW="$ARTIFACTS_DIR/${IMAGE_NAME}.img"
@@ -104,7 +99,9 @@ cleanup() {
   umount "$MNT/run" 2>/dev/null || true
   umount "$MNT/boot/efi" 2>/dev/null || true
   umount "$MNT" 2>/dev/null || true
-  [[ -n "$LOOP" ]] && losetup -d "$LOOP" 2>/dev/null || true
+  if [[ -n "$LOOP" ]]; then
+    losetup -d "$LOOP" 2>/dev/null || true
+  fi
   rmdir "$MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -128,7 +125,7 @@ mount "${LOOP}p1" "$MNT/boot/efi"
 
 echo "==> Copying rootfs into image"
 rsync -aHAX --numeric-ids \
-  --exclude='/etc/pacman.d/gnupg' --exclude='/var/cache/pacman/pkg/*' --exclude='/proc/*' --exclude='/sys/*' --exclude='/dev/*' --exclude='/run/*' \
+  --exclude='/proc/*' --exclude='/sys/*' --exclude='/dev/*' --exclude='/run/*' \
   "$ROOTFS_DIR/" "$MNT/"
 chown root:root "$MNT"
 chmod 0755 "$MNT"
@@ -148,73 +145,20 @@ test -s "$MNT/usr/lib/udev/rules.d/90-gaokun3-ucm.rules"
 test -s "$MNT/usr/lib/modules/$KREL/vmlinuz"
 test -d "$MNT/usr/lib/modules/$KREL/kernel"
 test -s "$MNT/usr/lib/modules/$KREL/dtb/$KERNEL_DTB"
-# The build keyring was excluded from rsync. Seed a fresh identity on the device.
-if [[ "$DISTRO" == arch ]]; then
-  install -d -m0700 "$MNT/etc/pacman.d/gnupg"
-  mkdir -p "$MNT/etc/systemd/system"
-  cat > "$MNT/etc/systemd/system/gaokun3-pacman-init.service" <<EOF
-[Unit]
-Description=Initialize per-device Pacman trust for Gaokun3
-ConditionPathExists=!/etc/pacman.d/gnupg/gaokun3-ready
-After=systemd-random-seed.service
-Before=display-manager.service getty.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/lib/gaokun3/pacman-init $UPDATE_REPO_FINGERPRINT
-
-[Install]
-WantedBy=multi-user.target
-EOF
-fi
 
 # Fedora SELinux: allow fprintd to use the gaokun3 fingerprint device and GPIO reset.
-if [[ "$DISTRO" == "fedora" ]]; then
-  install -d "$MNT/usr/share/gaokun3/selinux"
-  install -m 0644 "$REPO_DIR/board/selinux/gaokun3_fprint.te" \
-    "$REPO_DIR/board/selinux/gaokun3_fprint.fc" \
-    "$MNT/usr/share/gaokun3/selinux/"
-fi
-
-# Ubuntu/Debian KDE: ensure SDDM runs on Wayland (for DRM panel orientation).
-if [[ "$DESKTOP" == "kde" && ( "$DISTRO" == "ubuntu" || "$DISTRO" == "debian" ) ]]; then
-  if [[ ! -f "$MNT/etc/sddm.conf.d/10-wayland.conf" ]]; then
-    install -Dm0644 "$REPO_DIR/board/sddm/10-wayland.conf" \
-      "$MNT/etc/sddm.conf.d/10-wayland.conf"
-  fi
-fi
-
-# KDE targets without plasma-setup (Ubuntu, Debian, Arch): prompt for first user on tty1.
-if [[ "$DESKTOP" == "kde" && "$DISTRO" != "fedora" ]]; then
-  install -Dm0755 "$REPO_DIR/board/firstboot/gaokun3-firstboot-user" \
-    "$MNT/usr/local/sbin/gaokun3-firstboot-user"
-  install -Dm0644 "$REPO_DIR/board/firstboot/gaokun3-firstboot-user.service" \
-    "$MNT/etc/systemd/system/gaokun3-firstboot-user.service"
-fi
+install -d "$MNT/usr/share/gaokun3/selinux"
+install -m 0644 "$REPO_DIR/board/selinux/gaokun3_fprint.te" \
+  "$REPO_DIR/board/selinux/gaokun3_fprint.fc" \
+  "$MNT/usr/share/gaokun3/selinux/"
 
 # Keep the generic Fedora kernel out of future transactions.
-if [[ "$DISTRO" == "fedora" ]]; then
-  printf '\nexcludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core\n' >> "$MNT/etc/dnf/dnf.conf"
-  install -d "$MNT/etc/kernel/install.d"
-  ln -sf /dev/null "$MNT/etc/kernel/install.d/51-dracut-rescue.install"
-  printf 'LANG=en_US.UTF-8\n' > "$MNT/etc/locale.conf"
-  printf 'KEYMAP=us\n' > "$MNT/etc/vconsole.conf"
-  ln -sf ../usr/share/zoneinfo/UTC "$MNT/etc/localtime"
-fi
-
-# Arch Linux ARM: enable wheel sudoers (with password), and seed basic locale/keymap/tz.
-if [[ "$DISTRO" == "arch" ]]; then
-  install -d -m 0750 "$MNT/etc/sudoers.d"
-  printf '%%wheel ALL=(ALL:ALL) ALL\n' > "$MNT/etc/sudoers.d/10-wheel"
-  chmod 0440 "$MNT/etc/sudoers.d/10-wheel"
-  printf 'LANG=en_US.UTF-8\n' > "$MNT/etc/locale.conf"
-  printf 'KEYMAP=us\n' > "$MNT/etc/vconsole.conf"
-  ln -sf ../usr/share/zoneinfo/UTC "$MNT/etc/localtime"
-fi
-
-if [[ "$DISTRO:$DESKTOP" == ubuntu:kde ]]; then
-  install -Dm644 "$REPO_DIR/board/network/ubuntu-ethernet.conf" "$MNT/etc/NetworkManager/conf.d/99-gaokun3-ethernet.conf"
-fi
+printf '\nexcludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core\n' >> "$MNT/etc/dnf/dnf.conf"
+install -d "$MNT/etc/kernel/install.d"
+ln -sf /dev/null "$MNT/etc/kernel/install.d/51-dracut-rescue.install"
+printf 'LANG=en_US.UTF-8\n' > "$MNT/etc/locale.conf"
+printf 'KEYMAP=us\n' > "$MNT/etc/vconsole.conf"
+ln -sf ../usr/share/zoneinfo/UTC "$MNT/etc/localtime"
 
 cat > "$MNT/etc/fstab" <<EOF
 UUID=${ROOT_UUID}  /          ext4  errors=remount-ro,noatime                       0  1
@@ -232,10 +176,7 @@ initrd_generator=dracut
 uki_generator=ukify
 EOF
 
-CMDLINE="root=UUID=${ROOT_UUID} rw ${KERNEL_CMDLINE_DEFAULT}"
-if [[ "$DISTRO" == "fedora" ]]; then
-  CMDLINE="${CMDLINE} lsm=landlock,lockdown,yama,loadpin,safesetid,selinux,integrity,bpf"
-fi
+CMDLINE="root=UUID=${ROOT_UUID} rw ${KERNEL_CMDLINE_DEFAULT} lsm=landlock,lockdown,yama,loadpin,safesetid,selinux,integrity,bpf"
 printf '%s\n' "$CMDLINE" > "$MNT/etc/kernel/cmdline"
 
 echo "==> Generating initramfs with dracut ($KREL)"
@@ -243,43 +184,28 @@ echo "==> Generating initramfs with dracut ($KREL)"
 
 chroot "$MNT" /usr/bin/env LC_ALL=C KREL="$KREL" DISTRO="$DISTRO" DESKTOP="$DESKTOP" /bin/bash -euo pipefail <<'CHROOT_EOF'
 
-if [[ "$DISTRO" == "fedora" ]]; then
-  rpm --rebuilddb
-  rpm -q --whatprovides pd-mapper
-  rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-gaokun3
-  (
-    cd /usr/share/gaokun3/selinux
-    checkmodule -M -m -o /tmp/gaokun3_fprint.mod gaokun3_fprint.te
-    semodule_package -o /tmp/gaokun3_fprint.pp -m /tmp/gaokun3_fprint.mod -f gaokun3_fprint.fc
-    semodule -i /tmp/gaokun3_fprint.pp
-    rm -f /tmp/gaokun3_fprint.mod /tmp/gaokun3_fprint.pp
-  )
-fi
+rpm --rebuilddb
+rpm -q --whatprovides pd-mapper
+rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-gaokun3
+(
+  cd /usr/share/gaokun3/selinux
+  checkmodule -M -m -o /tmp/gaokun3_fprint.mod gaokun3_fprint.te
+  semodule_package -o /tmp/gaokun3_fprint.pp -m /tmp/gaokun3_fprint.mod -f gaokun3_fprint.fc
+  semodule -i /tmp/gaokun3_fprint.pp
+  rm -f /tmp/gaokun3_fprint.mod /tmp/gaokun3_fprint.pp
+)
 
 case "${DISTRO}:${DESKTOP}" in
-  ubuntu:gnome|debian:gnome)
-    systemctl enable gdm3.service
-    ;;
-  ubuntu:kde|debian:kde)
-    systemctl enable sddm.service gaokun3-firstboot-user.service
-    ;;
-  fedora:gnome|arch:gnome)
+  fedora:gnome)
     systemctl enable gdm.service
     ;;
   fedora:kde)
     systemctl enable plasmalogin.service plasma-setup.service
     ;;
-  arch:kde)
-    systemctl enable plasmalogin.service gaokun3-firstboot-user.service
-    ;;
   *:minimal)
     ;;
 esac
 
-if [[ "$DISTRO" == arch ]]; then
-  test -z "$(find /etc/pacman.d/gnupg -mindepth 1 -print -quit)"
-  systemctl enable gaokun3-pacman-init.service
-fi
 systemctl enable patch-nvm-bdaddr.service
 for unit in NetworkManager.service ssh.service sshd.service bluetooth.service firewalld.service tuned.service systemd-resolved.service qrtr-ns.service pd-mapper.service hexagonrpcd.service; do
   if [[ ( -f "/usr/lib/systemd/system/$unit" && ! -L "/usr/lib/systemd/system/$unit" ) || ( -f "/etc/systemd/system/$unit" && ! -L "/etc/systemd/system/$unit" ) ]]; then
@@ -319,7 +245,7 @@ test -s "/boot/efi/EFI/Linux/$DISTRO-$KREL.efi"
 rm -f /var/lib/systemd/random-seed /var/lib/systemd/credential.secret /var/lib/dbus/machine-id
 printf 'uninitialized\n' > /etc/machine-id
 
-if [[ "$DISTRO" == "fedora" && -f /etc/selinux/targeted/contexts/files/file_contexts ]]; then
+if [[ -f /etc/selinux/targeted/contexts/files/file_contexts ]]; then
   if [[ -f /etc/selinux/config ]]; then
     sed -i 's/^SELINUX=.*/SELINUX=enforcing/' /etc/selinux/config
   fi
@@ -348,12 +274,7 @@ test -s "$UKI_PATH"
 
 # Record the native package database, including exact distro versions.
 INVENTORY="$ARTIFACTS_DIR/$IMAGE_NAME.packages.txt"
-case "$DISTRO" in
-  ubuntu|debian) chroot "$MNT" dpkg-query -W -f='${Package} ${Version}\n' ;;
-  fedora) chroot "$MNT" rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' ;;
-  # The device keyring is initialized at first boot. Query only local metadata.
-  arch) chroot "$MNT" pacman --config /dev/null -Q ;;
-esac | LC_ALL=C sort > "$INVENTORY"
+chroot "$MNT" rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' | LC_ALL=C sort > "$INVENTORY"
 for pkg in gaokun3-support gaokun3-userspace gaokun3-sensors-config libcamera-gaokun qcom-va-driver; do
   grep -E "^$pkg " "$INVENTORY"
 done

@@ -7,16 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       distro:
-        description: Target distribution (all builds four images)
+        description: Target distribution
         required: true
-        default: ubuntu
+        default: fedora
         type: choice
         options:
-          - all
-          - ubuntu
-          - debian
           - fedora
-          - arch
       desktop:
         description: Target desktop environment (all builds both)
         required: true
@@ -50,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.distro != 'all' && format('["{0}"]', inputs.distro) || '["ubuntu","debian","fedora","arch"]') }}
+        distro: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.distro) || '["fedora"]') }}
         desktop: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.desktop != 'all' && format('["{0}"]', inputs.desktop) || '["gnome","kde"]') }}
     env:
       DISTRO: ${{ matrix.distro }}
@@ -63,9 +59,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            curl git rsync parted dosfstools e2fsprogs zstd \
-            debootstrap debian-archive-keyring python3
-          if [ "$DISTRO" = "fedora" ] && ! command -v docker >/dev/null 2>&1 && ! command -v podman >/dev/null 2>&1; then
+            curl git rsync parted dosfstools e2fsprogs zstd python3
+          if ! command -v docker >/dev/null 2>&1 && ! command -v podman >/dev/null 2>&1; then
             sudo apt-get install -y podman
           fi
 
@@ -110,7 +105,7 @@ jobs:
               --title "Gaokun3 Linux Images ${TAG}" --notes-file - <<'EOF' || gh release view "$TAG" -R "$REPO" >/dev/null
           ARM64 desktop images for the Huawei MateBook E Go (Gaokun3 / SC8280XP).
 
-          Choose the `*.img.zst` for your distribution (Ubuntu, Debian, Fedora, or Arch Linux ARM) and desktop (GNOME or KDE). Images appear here as their builds finish.
+          Choose the `*.img.zst` for Fedora and the desktop (GNOME or KDE). Images appear here as their builds finish.
 
           Each image has a matching `*.sha256` file with checksums for the compressed and raw disk images. The matching `*.manifest.txt` records its kernel, signed repository and build commit. See *.packages.txt for installed versions.
           EOF
