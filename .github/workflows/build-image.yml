@@ -86,53 +86,95 @@ jobs:
           set -euo pipefail
           TAG="${RELEASE_TAG:-v$(date -u +%Y.%m.%d)-${GITHUB_SHA:0:7}}"
 
+          # GitHub Releases reject assets of 2 GiB or larger. Split the
+          # compressed image into 1 GiB parts for upload; keep the unsplit
+          # image in Actions artifacts. `out/` is created by sudo, so stage
+          # the parts in a runner-writable directory.
+          shopt -s nullglob
+          images=(out/artifacts/*.img.zst)
+          if [[ ${#images[@]} -ne 1 ]]; then
+            echo "Expected one compressed image, found ${#images[@]}" >&2
+            exit 1
+          fi
+          image="${images[0]}"
+          image_name="$(basename "$image")"
+          sha_name="${image_name%.img.zst}.sha256"
+
+          rm -rf release
+          mkdir -p release
+          split -b 1024M -d -a 2 "$image" "release/${image_name}.part"
+          cp out/artifacts/*.sha256 out/artifacts/*.manifest.txt out/artifacts/*.packages.txt release/
+
+          parts=(release/*.img.zst.part*)
+          if [[ ${#parts[@]} -eq 0 ]]; then
+            echo "split produced no release parts" >&2
+            exit 1
+          fi
+
+          (
+            cd release
+            sha256sum "${image_name}".part* >> "$sha_name"
+          )
+
+          for part in "${parts[@]}"; do
+            part_size="$(stat -c%s "$part")"
+            if (( part_size > 1073741824 )); then
+              echo "Release part exceeds 1 GiB: ${part} (${part_size} bytes)" >&2
+              exit 1
+            fi
+            if (( part_size >= 2147483648 )); then
+              echo "Release part exceeds GitHub 2 GiB limit: ${part} (${part_size} bytes)" >&2
+              exit 1
+            fi
+          done
+
+          cat "${parts[@]}" | cmp - "$image"
+          (
+            cd release
+            sha256sum --ignore-missing -c ./*.sha256
+            cat "${image_name}".part* > "$image_name"
+            sha256sum --ignore-missing -c ./*.sha256
+            rm -f "$image_name"
+          )
+
+          expected_count=$(( ${#parts[@]} + 3 ))
+
           if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
             gh release create "$TAG" -R "$REPO" --target "$GITHUB_SHA" \
               --title "Gaokun3 Fedora 45 GNOME ${TAG}" --notes-file - <<'EOF'
           ARM64 Fedora 45 Workstation (GNOME) image for the Huawei MateBook E Go (Gaokun3 / SC8280XP).
 
-          Download the `*.img.zst` image, or join `*.img.zst.part*` with `cat` when the release splits the compressed image to stay under GitHub's 2 GiB asset limit. The matching `*.sha256` file has checksums for the compressed image, split parts, and raw disk image. The matching `*.manifest.txt` records its kernel, signed repository and build commit. See `*.packages.txt` for installed versions.
+          GitHub Releases cannot host a file of 2 GiB or larger, so the compressed image is published as 1 GiB parts named `*.img.zst.part00`, `*.img.zst.part01`, and so on. Download every part together with `*.sha256`, `*.manifest.txt` and `*.packages.txt`.
+
+          Reassemble, verify and decompress:
+
+              sha256sum --ignore-missing -c ./*.sha256
+              img_zst="$(basename -- *.img.zst.part00 .part00)"
+              cat "${img_zst}".part* > "$img_zst"
+              sha256sum --ignore-missing -c ./*.sha256
+              zstd -dk "$img_zst"
+              sha256sum -c ./*.sha256
+
+          `sha256sum -c` reports missing files, so use `--ignore-missing` until the compressed image is reassembled and the raw image is decompressed with `zstd -dk`. The `*.sha256` file keeps the original compressed and raw image checksums and adds a checksum for each part. The matching `*.manifest.txt` records its kernel, signed repository and build commit. See `*.packages.txt` for installed versions.
           EOF
           fi
 
-          # GitHub Releases reject any single asset that is 2 GiB or larger.
-          shopt -s nullglob
-          zst_files=(out/artifacts/*.img.zst)
-          sha_files=(out/artifacts/*.sha256)
-          [[ ${#zst_files[@]} -eq 1 && ${#sha_files[@]} -eq 1 ]]
-          zst="${zst_files[0]}"
-          sha_file="${sha_files[0]}"
-          limit=2147483648
-          upload=(
-            "$sha_file"
-            out/artifacts/*.manifest.txt
-            out/artifacts/*.packages.txt
-          )
-          if (( $(stat -c '%s' "$zst") >= limit )); then
-            split -b 1900M -d -a 2 "$zst" "${zst}.part"
-            parts=("${zst}".part*)
-            [[ ${#parts[@]} -ge 2 ]]
-            (
-              cd out/artifacts
-              sha256sum "$(basename "$zst")".part* >> "$(basename "$sha_file")"
-            )
-            upload+=("${parts[@]}")
-          else
-            upload+=("$zst")
-          fi
-          for file in "${upload[@]}"; do
-            size="$(stat -c '%s' "$file")"
-            if (( size >= limit )); then
-              echo "Release asset exceeds GitHub 2 GiB limit: $file ($size bytes)" >&2
-              exit 1
-            fi
-          done
-
-          gh release upload "$TAG" -R "$REPO" --clobber "${upload[@]}"
+          gh release upload "$TAG" -R "$REPO" --clobber \
+            release/*.img.zst.part* \
+            release/*.sha256 \
+            release/*.manifest.txt \
+            release/*.packages.txt
 
           asset_count="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets | length')"
-          if [[ "$asset_count" -ne ${#upload[@]} ]]; then
-            echo "Expected ${#upload[@]} GitHub Release assets, found ${asset_count}" >&2
+          if [[ "$asset_count" -ne "$expected_count" ]]; then
+            echo "Expected ${expected_count} GitHub Release assets, found ${asset_count}" >&2
             gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' >&2
             exit 1
           fi
+
+          while IFS=$'\t' read -r asset_name asset_size; do
+            if [[ "$asset_name" == *.img.zst.part* ]] && (( asset_size >= 2147483648 )); then
+              echo "Uploaded part exceeds GitHub 2 GiB limit: ${asset_name} (${asset_size} bytes)" >&2
+              exit 1
+            fi
+          done < <(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[] | [.name, .size] | @tsv')
