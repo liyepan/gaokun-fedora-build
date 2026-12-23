@@ -8,8 +8,8 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 DISTRO="${1:-}"
 DESKTOP="${2:-}"
 
-if [[ "$DISTRO" != "fedora" || ( "$DESKTOP" != "gnome" && "$DESKTOP" != "kde" && "$DESKTOP" != "minimal" ) ]]; then
-  echo "Supported targets: fedora with gnome|kde|minimal (got: '$DISTRO' '$DESKTOP')." >&2
+if [[ "$DISTRO" != "fedora" || "$DESKTOP" != "gnome" ]]; then
+  echo "Supported target: fedora gnome (got: '$DISTRO' '$DESKTOP')." >&2
   exit 2
 fi
 
@@ -49,6 +49,8 @@ test -s "$ROOTFS_DIR/usr/lib/udev/rules.d/99-gaokun3-sensors.rules"
 # The empty registry marker is deliberately shipped as a zero-byte file.
 test -f "$ROOTFS_DIR/usr/share/gaokun3/hexagonrpcd-root/sensors/registry/registry"
 test ! -e "$ROOTFS_DIR/usr/lib/modules/$KREL/build"
+test -s "$ROOTFS_DIR/usr/lib/systemd/system/gdm.service"
+test -x "$ROOTFS_DIR/usr/libexec/gnome-initial-setup"
 FW_VERSION="$(cat "$ROOTFS_DIR/usr/share/gaokun3/firmware-version")"
 SUPPORT_VERSION="$(cat "$ROOTFS_DIR/usr/share/gaokun3/support-version")"
 
@@ -75,7 +77,7 @@ IMAGE_ZST="${IMAGE_RAW}.zst"
 MANIFEST_FILE="$ARTIFACTS_DIR/${IMAGE_NAME}.manifest.txt"
 SHA256_FILE="$ARTIFACTS_DIR/${IMAGE_NAME}.sha256"
 
-# Partition layout: 1 MiB GPT header + 1 GiB FAT32 ESP + 11 GiB ext4 root + 1 MiB backup GPT.
+# Partition layout: 1 MiB GPT header + 1 GiB FAT32 ESP + 16 GiB ext4 root + 1 MiB backup GPT.
 EFI_END_MIB=$((1 + EFI_PART_SIZE_MIB))
 ROOT_END_MIB=$((EFI_END_MIB + ROOT_PART_SIZE_MIB))
 IMAGE_SIZE_MIB=$((ROOT_END_MIB + 1))
@@ -145,6 +147,8 @@ test -s "$MNT/usr/lib/udev/rules.d/90-gaokun3-ucm.rules"
 test -s "$MNT/usr/lib/modules/$KREL/vmlinuz"
 test -d "$MNT/usr/lib/modules/$KREL/kernel"
 test -s "$MNT/usr/lib/modules/$KREL/dtb/$KERNEL_DTB"
+test -s "$MNT/usr/lib/systemd/system/gdm.service"
+test -x "$MNT/usr/libexec/gnome-initial-setup"
 
 # Fedora SELinux: allow fprintd to use the gaokun3 fingerprint device and GPIO reset.
 install -d "$MNT/usr/share/gaokun3/selinux"
@@ -181,11 +185,11 @@ printf '%s\n' "$CMDLINE" > "$MNT/etc/kernel/cmdline"
 
 echo "==> Generating initramfs with dracut ($KREL)"
 
-
-chroot "$MNT" /usr/bin/env LC_ALL=C KREL="$KREL" DISTRO="$DISTRO" DESKTOP="$DESKTOP" /bin/bash -euo pipefail <<'CHROOT_EOF'
+chroot "$MNT" /usr/bin/env LC_ALL=C KREL="$KREL" DISTRO="$DISTRO" /bin/bash -euo pipefail <<'CHROOT_EOF'
 
 rpm --rebuilddb
 rpm -q --whatprovides pd-mapper
+rpm -q gdm gnome-initial-setup fedora-release-workstation dnf5
 rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-gaokun3
 (
   cd /usr/share/gaokun3/selinux
@@ -195,17 +199,7 @@ rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-gaokun3
   rm -f /tmp/gaokun3_fprint.mod /tmp/gaokun3_fprint.pp
 )
 
-case "${DISTRO}:${DESKTOP}" in
-  fedora:gnome)
-    systemctl enable gdm.service
-    ;;
-  fedora:kde)
-    systemctl enable plasmalogin.service plasma-setup.service
-    ;;
-  *:minimal)
-    ;;
-esac
-
+systemctl enable gdm.service
 systemctl enable patch-nvm-bdaddr.service
 for unit in NetworkManager.service ssh.service sshd.service bluetooth.service firewalld.service tuned.service systemd-resolved.service qrtr-ns.service pd-mapper.service hexagonrpcd.service; do
   if [[ ( -f "/usr/lib/systemd/system/$unit" && ! -L "/usr/lib/systemd/system/$unit" ) || ( -f "/etc/systemd/system/$unit" && ! -L "/etc/systemd/system/$unit" ) ]]; then
@@ -225,11 +219,7 @@ for unit in systemd-pcrlock-firmware-code.service systemd-pcrlock-firmware-confi
     systemctl mask "$unit" || true
   fi
 done
-if [[ "$DESKTOP" == "minimal" ]]; then
-  systemctl set-default multi-user.target
-else
-  systemctl set-default graphical.target
-fi
+systemctl set-default graphical.target
 
 # Discard image-build SSH identities; distro keygen services generate per-device keys.
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub /etc/ssh/ssh_host_*_key-cert.pub
@@ -271,11 +261,14 @@ install -m 0644 "$SD_BOOT_EFI" "$MNT/boot/efi/EFI/systemd/systemd-bootaa64.efi"
 install -m 0644 "$SD_BOOT_EFI" "$MNT/boot/efi/EFI/BOOT/BOOTAA64.EFI"
 
 test -s "$UKI_PATH"
+grep -qx 'excludepkgs=kernel,kernel-core,kernel-modules,kernel-modules-core' "$MNT/etc/dnf/dnf.conf"
+test -x "$MNT/usr/bin/dnf5"
+test -x "$MNT/usr/bin/ukify"
 
 # Record the native package database, including exact distro versions.
 INVENTORY="$ARTIFACTS_DIR/$IMAGE_NAME.packages.txt"
 chroot "$MNT" rpm -qa --qf '%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n' | LC_ALL=C sort > "$INVENTORY"
-for pkg in gaokun3-support gaokun3-userspace gaokun3-sensors-config libcamera-gaokun qcom-va-driver; do
+for pkg in gaokun3-support gaokun3-userspace gaokun3-sensors-config libcamera-gaokun qcom-va-driver gdm gnome-initial-setup fedora-release-workstation; do
   grep -E "^$pkg " "$INVENTORY"
 done
 

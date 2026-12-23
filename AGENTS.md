@@ -13,9 +13,9 @@
 
 - `build.sh rootfs` and `build.sh image` are the only build stages. CI and local builds must use the same commands.
 - Keep the Fedora container, partition sizes and signed source settings in build.env. Read shared kernel arguments and DTB paths only from the installed gaokun3-support package. Never add individual platform or userspace Release downloads here.
-- Read only packages/fedora/common.txt followed by packages/fedora/<desktop>.txt. Group Gaokun3 packages under their own comment, separated by a blank line from distribution packages. Put hardware dependencies in the gaokun3-userspace recipe in gaokun3/packages.
+- Read only packages/fedora/common.txt followed by packages/fedora/gnome.txt. Group Gaokun3 packages under their own comment, separated by a blank line from distribution packages. Install the official Fedora Workstation environment with `@workstation-product-environment`. Put hardware dependencies in the gaokun3-userspace recipe in gaokun3/packages.
 - Install through signed native repositories. Use DNF package and metadata checks. Exclude bootstrap keyrings from images.
-- Defer UKI creation until the new ESP and target cmdline exist. Verify the actual installed kernel, runtime files, package inventory and UKI. Keep desktop and first-boot policy under board/.
+- Defer UKI creation until the new ESP and target cmdline exist. Verify the actual installed kernel, runtime files, GDM, gnome-initial-setup, package inventory and UKI. Keep desktop and first-boot policy under board/.
 
 ## Coding Style
 
@@ -29,6 +29,6 @@
 ## Maintenance
 
 - Use the packaged `gaokun3/linux` desktop-based kernel through its native packages; do not duplicate kernel source, patches, DTS, or defconfigs here.
-- Keep manual image defaults at fedora and gnome. Expand all in the workflow matrix only. Keep workflows limited to input selection, standard tool setup, the local CLI, and artifacts. Do not hard-code previous CI runs or temporary validation fixtures.
+- Keep the only image target at fedora and gnome. Keep workflows limited to input selection, standard tool setup, the local CLI, artifacts, and GitHub Release publishing. Do not hard-code previous CI runs or temporary validation fixtures.
 - Keep `README.md` and `AGENTS.md` focused on current usage and rules; do not record changelogs, task history, or development logs in them.
 - Keep English as the default and update Simplified Chinese counterparts together when changing documented behavior.

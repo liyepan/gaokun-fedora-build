@@ -4,31 +4,17 @@ on:
   push:
     branches: [main]
     paths: [build.env, build.sh, 'scripts/**', 'board/**', 'packages/**', .github/workflows/build-image.yml]
+  pull_request:
+    paths: [build.env, build.sh, 'scripts/**', 'board/**', 'packages/**', .github/workflows/build-image.yml]
   workflow_dispatch:
     inputs:
-      distro:
-        description: Target distribution
-        required: true
-        default: fedora
-        type: choice
-        options:
-          - fedora
-      desktop:
-        description: Target desktop environment (all builds both)
-        required: true
-        default: gnome
-        type: choice
-        options:
-          - all
-          - gnome
-          - kde
       publish_release:
         description: Publish image artifacts to a GitHub Release
         required: false
-        default: false
+        default: true
         type: boolean
       release_tag:
-        description: Optional Release tag (defaults to vYYYY.MM.DD when publish_release is true)
+        description: Optional Release tag (defaults to vYYYY.MM.DD-<shortsha>)
         required: false
         default: ""
         type: string
@@ -43,14 +29,9 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-26.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        distro: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.distro) || '["fedora"]') }}
-        desktop: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.desktop != 'all' && format('["{0}"]', inputs.desktop) || '["gnome","kde"]') }}
     env:
-      DISTRO: ${{ matrix.distro }}
-      DESKTOP: ${{ matrix.desktop }}
+      DISTRO: fedora
+      DESKTOP: gnome
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -76,11 +57,17 @@ jobs:
           sha256sum -c ./*.sha256
           zstd -t ./*.img.zst
           cat ./*.manifest.txt ./*.sha256
+          shopt -s nullglob
+          assets=(*.img.zst *.sha256 *.manifest.txt *.packages.txt)
+          if [[ ${#assets[@]} -ne 4 ]]; then
+            echo "Expected 4 release assets, found ${#assets[@]}: ${assets[*]}" >&2
+            exit 1
+          fi
 
       - name: Upload image artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.DISTRO }}-${{ env.DESKTOP }}-gaokun3
+          name: fedora-gnome-gaokun3
           compression-level: 0
           if-no-files-found: error
           path: |
@@ -90,24 +77,21 @@ jobs:
             out/artifacts/*.packages.txt
 
       - name: Publish GitHub Release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_release
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
         run: |
           set -euo pipefail
-          TAG="${RELEASE_TAG:-v$(date -u +%Y.%m.%d)}"
+          TAG="${RELEASE_TAG:-v$(date -u +%Y.%m.%d)-${GITHUB_SHA:0:7}}"
 
           if ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
-            # Another image build may create this release at the same time.
             gh release create "$TAG" -R "$REPO" --target "$GITHUB_SHA" \
-              --title "Gaokun3 Linux Images ${TAG}" --notes-file - <<'EOF' || gh release view "$TAG" -R "$REPO" >/dev/null
-          ARM64 desktop images for the Huawei MateBook E Go (Gaokun3 / SC8280XP).
+              --title "Gaokun3 Fedora 45 GNOME ${TAG}" --notes-file - <<'EOF'
+          ARM64 Fedora 45 Workstation (GNOME) image for the Huawei MateBook E Go (Gaokun3 / SC8280XP).
 
-          Choose the `*.img.zst` for Fedora and the desktop (GNOME or KDE). Images appear here as their builds finish.
-
-          Each image has a matching `*.sha256` file with checksums for the compressed and raw disk images. The matching `*.manifest.txt` records its kernel, signed repository and build commit. See *.packages.txt for installed versions.
+          Download the `*.img.zst` image. The matching `*.sha256` file has checksums for the compressed and raw disk images. The matching `*.manifest.txt` records its kernel, signed repository and build commit. See `*.packages.txt` for installed versions.
           EOF
           fi
 
@@ -116,3 +100,10 @@ jobs:
             out/artifacts/*.sha256 \
             out/artifacts/*.manifest.txt \
             out/artifacts/*.packages.txt
+
+          asset_count="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets | length')"
+          if [[ "$asset_count" -ne 4 ]]; then
+            echo "Expected 4 GitHub Release assets, found ${asset_count}" >&2
+            gh release view "$TAG" -R "$REPO" --json assets --jq '.assets[].name' >&2
+            exit 1
+          fi

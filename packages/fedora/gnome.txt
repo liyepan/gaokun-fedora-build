@@ -1,20 +1,2 @@
-# fedora GNOME additions
-@gnome-desktop
-fedora-release-identity-workstation
-desktop-backgrounds-gnome
-fedora-workstation-backgrounds
-gnome-shell-extension-background-logo
-gdm
-gnome-initial-setup
-gnome-software
-gnome-tweaks
-gnome-extensions-app
-gvfs-mtp
-gvfs-smb
-loupe
-papers
-gnome-disk-utility
-gnome-calculator
-showtime
-snapshot
-fcitx5-gtk
+# Official Fedora 45 Workstation
+@workstation-product-environment
