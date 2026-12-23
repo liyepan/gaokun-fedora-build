@@ -54,6 +54,6 @@ sudo ./build.sh image fedora gnome
 
 [Build Gaokun3 Image](https://github.com/liyepan/gaokun-fedora-build/actions/workflows/build-image.yml) 构建 Fedora 45 GNOME 镜像。main 匹配路径的推送会构建镜像，并发布到标签为 `vYYYY.MM.DD-<shortsha>` 的 GitHub Release。拉取请求构建同一镜像但不发布。`workflow_dispatch` 默认开启 `publish_release`，并可填写可选的 `release_tag`。单独改文档不会触发构建。
 
-每个任务校验 SHA256 并测试压缩流。每份制品包括 `*.img.zst`、`*.sha256`、`*.manifest.txt` 和 `*.packages.txt`。一次发布包含这四个文件。清单记录构建提交、内核、软件源和包列表哈希。发行版与项目软件源均会更新，实际安装版本以包列表为准。下载后用 `zstd -dk` 解压并保留压缩文件，再用 `sha256sum -c` 检查校验文件。本地产物位于 `out/artifacts/`。
+每个任务校验 SHA256 并测试压缩流。每份制品包括 `*.img.zst`、`*.sha256`、`*.manifest.txt` 和 `*.packages.txt`。GitHub Release 拒绝单个达到或超过 2 GiB 的文件，因此发布时会在需要时把 `*.img.zst` 拆成 `*.img.zst.part00`、`*.img.zst.part01` 等分卷，并把分卷校验值写入 `*.sha256`。先用 `cat *.img.zst.part* > image.img.zst` 合并分卷，再用 `zstd -dk` 解压。清单记录构建提交、内核、软件源和包列表哈希。发行版与项目软件源均会更新，实际安装版本以包列表为准。下载后用 `zstd -dk` 解压并保留压缩文件，再用 `sha256sum -c` 检查校验文件。本地产物位于 `out/artifacts/`。
 
 已安装的系统请参考[软件源使用说明](https://github.com/gaokun3/repo/blob/main/README.zh-CN.md)。升级前挂载 `/boot/efi`，保留可启动的旧内核、模块和 UKI。后续 Fedora 版本使用 `dnf system-upgrade`。发布前在真机上验证启动、回退、休眠恢复、网络、音频、USB-C、相机、触控、笔、指纹、传感器和 VA-API。
