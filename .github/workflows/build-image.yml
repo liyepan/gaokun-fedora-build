@@ -88,7 +88,8 @@ jobs:
 
           # GitHub Releases reject assets of 2 GiB or larger. Split the
           # compressed image into 1 GiB parts for upload; keep the unsplit
-          # image in Actions artifacts.
+          # image in Actions artifacts. `out/` is created by sudo, so stage
+          # the parts in a runner-writable directory.
           shopt -s nullglob
           images=(out/artifacts/*.img.zst)
           if [[ ${#images[@]} -ne 1 ]]; then
@@ -99,19 +100,19 @@ jobs:
           image_name="$(basename "$image")"
           sha_name="${image_name%.img.zst}.sha256"
 
-          rm -rf out/release
-          mkdir -p out/release
-          split -b 1024M -d -a 2 "$image" "out/release/${image_name}.part"
-          cp out/artifacts/*.sha256 out/artifacts/*.manifest.txt out/artifacts/*.packages.txt out/release/
+          rm -rf release
+          mkdir -p release
+          split -b 1024M -d -a 2 "$image" "release/${image_name}.part"
+          cp out/artifacts/*.sha256 out/artifacts/*.manifest.txt out/artifacts/*.packages.txt release/
 
-          parts=(out/release/*.img.zst.part*)
+          parts=(release/*.img.zst.part*)
           if [[ ${#parts[@]} -eq 0 ]]; then
             echo "split produced no release parts" >&2
             exit 1
           fi
 
           (
-            cd out/release
+            cd release
             sha256sum "${image_name}".part* >> "$sha_name"
           )
 
@@ -129,7 +130,7 @@ jobs:
 
           cat "${parts[@]}" | cmp - "$image"
           (
-            cd out/release
+            cd release
             sha256sum --ignore-missing -c ./*.sha256
             cat "${image_name}".part* > "$image_name"
             sha256sum --ignore-missing -c ./*.sha256
@@ -159,10 +160,10 @@ jobs:
           fi
 
           gh release upload "$TAG" -R "$REPO" --clobber \
-            out/release/*.img.zst.part* \
-            out/release/*.sha256 \
-            out/release/*.manifest.txt \
-            out/release/*.packages.txt
+            release/*.img.zst.part* \
+            release/*.sha256 \
+            release/*.manifest.txt \
+            release/*.packages.txt
 
           asset_count="$(gh release view "$TAG" -R "$REPO" --json assets --jq '.assets | length')"
           if [[ "$asset_count" -ne "$expected_count" ]]; then
